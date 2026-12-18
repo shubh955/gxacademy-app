@@ -455,6 +455,20 @@ async function main() {
   ] });
   await db.auditLog.create({ data: { userId: alex.id, userName: alex.displayName, action: 'approve', entity: 'external_ce', entityId: '1', summary: 'Approved external CE "AVA Annual Conference 2026" for Dr Sarah Mitchell', createdAt: ago(200) } });
 
+  // Postgres only: the rows above use fixed ids (users 1-10, practices 101-103), which do not move
+  // Postgres' id counters. Move every counter past the highest id so new records don't clash.
+  if ((process.env.DATABASE_URL || '').startsWith('postgres')) {
+    await db.$executeRawUnsafe(`DO $$ DECLARE r record; BEGIN
+      FOR r IN SELECT s.relname AS seq, t.relname AS tbl, a.attname AS col
+        FROM pg_class s JOIN pg_depend d ON d.objid = s.oid
+        JOIN pg_class t ON d.refobjid = t.oid
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+        WHERE s.relkind = 'S'
+      LOOP
+        EXECUTE format('SELECT setval(%L, COALESCE((SELECT MAX(%I) FROM %I), 0) + 1, false)', quote_ident(r.seq), r.col, r.tbl);
+      END LOOP;
+    END $$;`);
+  }
   console.log('Done. Users:', await db.user.count(), '| Courses:', await db.course.count(), '| Awards:', await db.ceAward.count(), '| Certificates:', await db.certificate.count());
 }
 
