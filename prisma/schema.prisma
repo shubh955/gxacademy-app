@@ -1,0 +1,611 @@
+// GreenCross CPD Library - database schema.
+// Follows section 7 of the technical build document.
+// Demo runs on SQLite (no server to install). For staging/live change provider
+// to "postgresql" and DATABASE_URL; the models stay the same.
+// "Enum" fields are plain strings so the same schema works on both databases;
+// allowed values are listed in the comments and checked in src/lib/validate.ts.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------- People
+
+model User {
+  id                 Int       @id @default(autoincrement())
+  email              String    @unique // always lower case
+  passwordHash       String
+  firstName          String
+  lastName           String
+  displayName        String
+  phone              String    @default("")
+  jobTitle           String    @default("")
+  profession         String    @default("vet") // vet | nurse | tech | student | other
+  city               String    @default("")
+  country            String    @default("Australia")
+  avatar             String    @default("")
+  role               String    @default("subscriber") // weq_admin | vet_admin | gx_admin | subscriber
+  status             String    @default("active") // active | pending | blocked
+  subscriptionStatus String    @default("active") // active | expiring | expired | payment_failed | cancelled
+  subscriptionEndsAt DateTime?
+  ltvId              String? // id in Let's Talk Vet
+  createdAt          DateTime  @default(now())
+  lastLoginAt        DateTime?
+  deletedAt          DateTime?
+
+  sessions        Session[]
+  tokens          AuthToken[]
+  memberships     PracticeMember[]
+  itemProgress    ItemProgress[]
+  courseProgress  CourseProgress[]
+  attempts        QuizAttempt[]
+  awards          CeAward[]        @relation("awardUser")
+  attendance      WebinarAttendance[]
+  externalCe      ExternalCe[]     @relation("extUser")
+  certificates    Certificate[]
+  badges          UserBadge[]
+  activity        ActivityEvent[]
+}
+
+model Session {
+  id        String    @id // sha256 of the cookie token
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  endedAt   DateTime?
+  endReason String? // logout | expired | admin
+  ip        String    @default("")
+  userAgent String    @default("")
+}
+
+// Password reset links and one-time login links. Only the hash is stored.
+model AuthToken {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String // reset | login | invite
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+// Login attempts, for rate limiting (All-In-One Security replacement)
+model LoginAttempt {
+  id        Int      @id @default(autoincrement())
+  email     String
+  ip        String   @default("")
+  ok        Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+}
+
+// ---------------------------------------------------------------- Practices
+
+model Practice {
+  id                 Int       @id @default(autoincrement())
+  name               String
+  brand              String    @default("GreenCross") // GreenCross | other partner brands later
+  state              String    @default("")
+  ltvId              String?
+  subscriptionStatus String    @default("active")
+  seats              Int       @default(5)
+  createdAt          DateTime  @default(now())
+  deletedAt          DateTime?
+
+  members PracticeMember[]
+  courses PracticeCourse[]
+  invoices Invoice[]
+}
+
+model PracticeMember {
+  practiceId Int
+  userId     Int
+  isLeader   Boolean  @default(false)
+  addedAt    DateTime @default(now())
+  practice   Practice @relation(fields: [practiceId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([practiceId, userId])
+}
+
+model PracticeCourse {
+  practiceId Int
+  courseId   Int
+  assignedAt DateTime @default(now())
+  dueOn      DateTime?
+  practice   Practice @relation(fields: [practiceId], references: [id], onDelete: Cascade)
+  course     Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@id([practiceId, courseId])
+}
+
+// Copy of invoices from Let's Talk Vet (read-only here; demo data)
+model Invoice {
+  id         String   @id
+  practiceId Int
+  practice   Practice @relation(fields: [practiceId], references: [id], onDelete: Cascade)
+  issuedOn   DateTime
+  period     String
+  seats      Int
+  amount     Float
+  status     String // Paid | Due ...
+}
+
+// ---------------------------------------------------------------- Catalogue
+
+model Category {
+  id      Int              @id @default(autoincrement())
+  name    String
+  slug    String           @unique
+  kind    String           @default("topic") // section | topic | journal | insight
+  courses CourseCategory[]
+}
+
+model Course {
+  id              Int       @id @default(autoincrement())
+  slug            String    @unique
+  title           String
+  type            String // lecture | procedure | pathway | journal | blog | podcast | wfy | purrspective
+  series          String    @default("")
+  summary         String    @default("")
+  body            String    @default("") // rich text (HTML from the editor)
+  image           String    @default("")
+  idealFor        String    @default("Both") // Veterinarians | Vet Nurses/Technicians | Both
+  topic           String    @default("")
+  year            Int       @default(2026)
+  tags            String    @default("") // comma separated
+  audioUrl        String    @default("")
+  externalQuizUrl String    @default("")
+  status          String    @default("published") // draft | published
+  featured        Boolean   @default(false)
+  sortOrder       Int       @default(0)
+  publishedAt     DateTime  @default(now())
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  items       CourseItem[]
+  categories  CourseCategory[]
+  speakers    CourseSpeaker[]
+  files       CourseFile[]
+  quizzes     Quiz[]
+  progress    CourseProgress[]
+  assignments PracticeCourse[]
+}
+
+model CourseCategory {
+  courseId   Int
+  categoryId Int
+  course     Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([courseId, categoryId])
+}
+
+// Lessons (lecture/procedure) and topics (pathway)
+model CourseItem {
+  id              Int     @id @default(autoincrement())
+  courseId        Int
+  course          Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  kind            String  @default("lesson") // lesson | topic
+  slug            String  @unique
+  title           String
+  videoProvider   String  @default("file") // vimeo | file
+  videoUrl        String  @default("")
+  vimeoId         String  @default("")
+  durationSeconds Int     @default(0) // official length used for CE (from Vimeo)
+  body            String  @default("")
+  sortOrder       Int     @default(0)
+
+  quizzes  Quiz[]
+  progress ItemProgress[]
+}
+
+model Speaker {
+  id          Int             @id @default(autoincrement())
+  name        String
+  credentials String          @default("")
+  role        String          @default("")
+  bio         String          @default("")
+  photo       String          @default("")
+  courses     CourseSpeaker[]
+  webinars    Webinar[]
+}
+
+model CourseSpeaker {
+  courseId  Int
+  speakerId Int
+  sortOrder Int     @default(0)
+  course    Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  speaker   Speaker @relation(fields: [speakerId], references: [id], onDelete: Cascade)
+
+  @@id([courseId, speakerId])
+}
+
+model CourseFile {
+  id        Int     @id @default(autoincrement())
+  courseId  Int
+  course    Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  title     String
+  path      String // private file path under storage/
+  sortOrder Int     @default(0)
+  downloads DownloadLog[]
+}
+
+// ---------------------------------------------------------------- Quizzes
+
+model Quiz {
+  id              Int     @id @default(autoincrement())
+  slug            String  @unique
+  title           String
+  courseId        Int
+  course          Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  itemId          Int? // set when the quiz belongs to one lesson/topic
+  item            CourseItem? @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  passMark        Int     @default(80)
+  attemptsAllowed Int     @default(0) // 0 = unlimited
+  passMessage     String  @default("Well done, you passed.")
+  failMessage     String  @default("You did not reach the pass mark. Review the lecture and try again.")
+
+  questions Question[]
+  attempts  QuizAttempt[]
+}
+
+model Question {
+  id          Int      @id @default(autoincrement())
+  quizId      Int
+  quiz        Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  text        String
+  kind        String   @default("single") // single | multiple
+  explanation String   @default("")
+  sortOrder   Int      @default(0)
+  answers     Answer[]
+}
+
+model Answer {
+  id         Int      @id @default(autoincrement())
+  questionId Int
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  text       String
+  correct    Boolean  @default(false)
+  sortOrder  Int      @default(0)
+}
+
+model QuizAttempt {
+  id          Int       @id @default(autoincrement())
+  quizId      Int
+  quiz        Quiz      @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  userId      Int
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  startedAt   DateTime  @default(now())
+  submittedAt DateTime?
+  correct     Int       @default(0)
+  total       Int       @default(0)
+  score       Int       @default(0) // percent
+  passed      Boolean   @default(false)
+  answers     String    @default("{}") // JSON: { questionId: [answerId] }
+}
+
+// ---------------------------------------------------------------- Learning
+
+// Watch tracking per lesson/topic. ranges = JSON [[from,to],...] as fractions 0..1 of the video.
+model ItemProgress {
+  userId        Int
+  itemId        Int
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item          CourseItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  ranges        String     @default("[]")
+  watched       Float      @default(0) // fraction 0..1 really watched
+  position      Float      @default(0) // resume point, fraction 0..1
+  completedAt   DateTime?
+  lastBeatAt    DateTime?
+  updatedAt     DateTime   @updatedAt
+
+  @@id([userId, itemId])
+}
+
+model CourseProgress {
+  userId      Int
+  courseId    Int
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  percent     Int       @default(0)
+  readSeconds Int       @default(0) // reading/listening content
+  lastItemId  Int?
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  lastBeatAt  DateTime?
+  updatedAt   DateTime  @updatedAt
+
+  @@id([userId, courseId])
+}
+
+// Login, logout, session end, lecture, quiz and webinar events. Add only.
+model ActivityEvent {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // login | logout | session_end | start | complete | quiz | webinar | external | download
+  refType   String   @default("")
+  refId     String   @default("")
+  meta      String   @default("{}")
+  legacy    Boolean  @default(false) // imported from the old site
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// ---------------------------------------------------------------- CE
+
+model CeRule {
+  id            Int      @id @default(autoincrement())
+  version       String
+  contentType   String
+  lengthUsed    String
+  points        String
+  pointsKind    String // structured | unstructured | depends
+  effectiveFrom DateTime
+}
+
+// The only source of CE points. A correction adds a new row.
+model CeAward {
+  id              Int      @id @default(autoincrement())
+  userId          Int
+  user            User     @relation("awardUser", fields: [userId], references: [id], onDelete: Cascade)
+  sourceType      String // course | webinar | external | correction
+  sourceId        String
+  contentType     String
+  title           String
+  structured      Float    @default(0)
+  unstructured    Float    @default(0)
+  durationSeconds Int      @default(0)
+  ruleVersion     String
+  rule            String   @default("")
+  earnedOn        String // YYYY-MM-DD, Australia/Sydney
+  ceYear          String // e.g. 2026-27 (1 July to 30 June)
+  createdById     Int?
+  reason          String   @default("")
+  createdAt       DateTime @default(now())
+
+  @@unique([userId, sourceType, sourceId])
+  @@index([ceYear])
+}
+
+model ExternalCe {
+  id           Int       @id @default(autoincrement())
+  userId       Int
+  user         User      @relation("extUser", fields: [userId], references: [id], onDelete: Cascade)
+  title        String
+  venue        String
+  date         String // YYYY-MM-DD
+  hours        Float
+  filePath     String    @default("")
+  fileName     String    @default("")
+  status       String    @default("pending") // pending | approved | rejected
+  source       String    @default("upload") // upload | admin | csv
+  note         String    @default("")
+  reviewedById Int?
+  reviewedAt   DateTime?
+  createdAt    DateTime  @default(now())
+}
+
+// ---------------------------------------------------------------- Webinars
+
+model LiveCourse {
+  id        Int       @id @default(autoincrement())
+  slug      String    @unique
+  title     String
+  summary   String    @default("")
+  image     String    @default("")
+  provider  String    @default("VetEducation")
+  idealFor  String    @default("Both")
+  startsAt  DateTime
+  endsAt    DateTime
+  points    Float     @default(0)
+  status    String    @default("published")
+  webinars  Webinar[]
+}
+
+model Webinar {
+  id           Int        @id @default(autoincrement())
+  slug         String     @unique
+  title        String
+  summary      String     @default("")
+  image        String     @default("")
+  provider     String     @default("VetEducation")
+  idealFor     String     @default("Both")
+  startsAt     DateTime
+  durationMin  Int        @default(60)
+  points       Float      @default(1)
+  lectureNo    Int        @default(1)
+  liveCourseId Int?
+  liveCourse   LiveCourse? @relation(fields: [liveCourseId], references: [id], onDelete: SetNull)
+  speakerId    Int?
+  speaker      Speaker?   @relation(fields: [speakerId], references: [id], onDelete: SetNull)
+  bigmarkerId  String     @default("")
+  joinUrl      String     @default("")
+  status       String     @default("published")
+  lastSyncAt   DateTime?
+  deletedAt    DateTime?
+
+  attendance WebinarAttendance[]
+  unmatched  UnmatchedAttendee[]
+}
+
+model WebinarAttendance {
+  webinarId Int
+  userId    Int
+  webinar   Webinar  @relation(fields: [webinarId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt  DateTime
+  minutes   Int      @default(0)
+  source    String   @default("bigmarker") // bigmarker | join | admin
+
+  @@id([webinarId, userId])
+}
+
+model UnmatchedAttendee {
+  id         Int      @id @default(autoincrement())
+  webinarId  Int
+  webinar    Webinar  @relation(fields: [webinarId], references: [id], onDelete: Cascade)
+  email      String
+  name       String   @default("")
+  minutes    Int      @default(0)
+  resolvedTo Int?
+  createdAt  DateTime @default(now())
+}
+
+// ---------------------------------------------------------------- Rewards
+
+model Certificate {
+  id         Int      @id @default(autoincrement())
+  number     String   @unique // GX-YYYY-00104x
+  userId     Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sourceType String // course | webinar
+  sourceId   String
+  title      String
+  points     String   @default("")
+  issuedOn   String // YYYY-MM-DD
+  revokedAt  DateTime?
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, sourceType, sourceId])
+}
+
+model Badge {
+  id          Int         @id @default(autoincrement())
+  slug        String      @unique
+  name        String
+  description String
+  icon        String
+  rule        String // first_course | quizzes_passed | webinar | structured_year
+  threshold   Float       @default(1)
+  users       UserBadge[]
+}
+
+model UserBadge {
+  userId    Int
+  badgeId   Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badge     Badge    @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+  awardedAt DateTime @default(now())
+
+  @@id([userId, badgeId])
+}
+
+// ---------------------------------------------------------------- Partner (Let's Talk Vet / CRM)
+
+model PartnerRequest {
+  id         Int      @id @default(autoincrement())
+  direction  String // in | out
+  endpoint   String
+  status     Int
+  ok         Boolean
+  request    String   @default("")
+  response   String   @default("")
+  createdAt  DateTime @default(now())
+}
+
+// ---------------------------------------------------------------- Content
+
+model Page {
+  id             Int      @id @default(autoincrement())
+  slug           String   @unique
+  title          String
+  body           String   @default("")
+  seoTitle       String   @default("")
+  seoDescription String   @default("")
+  status         String   @default("published")
+  updatedAt      DateTime @updatedAt
+}
+
+model MenuItem {
+  id        Int     @id @default(autoincrement())
+  menu      String // main | user | footer
+  label     String
+  url       String
+  parentId  Int?
+  sortOrder Int     @default(0)
+  roles     String  @default("") // empty = everyone signed in; else comma list or special: practice_leader, report
+}
+
+model Popup {
+  id      Int     @id @default(autoincrement())
+  title   String
+  body    String
+  showOn  String  @default("/") // path
+  active  Boolean @default(false)
+}
+
+model Redirect {
+  id       Int     @id @default(autoincrement())
+  fromPath String  @unique
+  toPath   String
+  code     Int     @default(301)
+  active   Boolean @default(true)
+  hits     Int     @default(0)
+}
+
+model FormEntry {
+  id        Int      @id @default(autoincrement())
+  form      String // contact | register
+  data      String
+  status    String   @default("new")
+  createdAt DateTime @default(now())
+}
+
+model EmailLog {
+  id        Int      @id @default(autoincrement())
+  to        String
+  template  String
+  subject   String
+  body      String   @default("")
+  status    String   @default("sent") // sent | failed | queued
+  createdAt DateTime @default(now())
+}
+
+// ---------------------------------------------------------------- Control
+
+model Setting {
+  key   String @id
+  value String
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  userName  String   @default("")
+  action    String // create | update | delete | approve | reject | role | block | login_as ...
+  entity    String
+  entityId  String   @default("")
+  summary   String   @default("")
+  before    String   @default("")
+  after     String   @default("")
+  createdAt DateTime @default(now())
+}
+
+model DownloadLog {
+  id        Int        @id @default(autoincrement())
+  userId    Int
+  fileId    Int
+  file      CourseFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+}
+
+model JobRun {
+  id         Int       @id @default(autoincrement())
+  job        String // bigmarker_sync | session_cleanup | ce_total_check | subscription_check | vimeo_length
+  status     String // ok | failed | running
+  message    String    @default("")
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+}
